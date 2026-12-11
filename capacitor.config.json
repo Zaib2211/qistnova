@@ -4,6 +4,7 @@
   "webDir": "dist",
   "android": {
     "allowMixedContent": false,
-    "backgroundColor": "#0f172a"
+    "backgroundColor": "#0f172a",
+    "adjustMarginsForEdgeToEdge": "auto"
   }
 }

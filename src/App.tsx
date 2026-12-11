@@ -1594,7 +1594,7 @@ export default function App() {
                 <span className="status-label pos">آج تاریخ ہے</span>
               )}
             </div>
-            <div className="row" style={{ marginTop: 14 }}>
+            <div className="row row-wrap" style={{ marginTop: 14 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span className="k" style={{ whiteSpace: 'nowrap' }}>
                   ہر ماہ تاریخ:
@@ -1669,8 +1669,7 @@ export default function App() {
                   </div>
                   {x.left > 0 && (
                     <div
-                      className="row"
-                      style={{ marginTop: 10 }}
+                      className="monthly-pay-grid"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <input
@@ -1687,7 +1686,7 @@ export default function App() {
                         onChange={(e) =>
                           setMonthPayInputs((prev) => ({ ...prev, [x.c.id]: e.target.value }))
                         }
-                        style={{ maxWidth: 115, minHeight: 38, padding: 7 }}
+                        style={{ minHeight: 38, padding: 7 }}
                       />
                       <input
                         type="date"
@@ -1695,7 +1694,7 @@ export default function App() {
                         onChange={(e) =>
                           setMonthDateInputs((prev) => ({ ...prev, [x.c.id]: e.target.value }))
                         }
-                        style={{ maxWidth: 140, minHeight: 38, padding: 7 }}
+                        style={{ minHeight: 38, padding: 7 }}
                       />
                       <button
                         style={{ minHeight: 38, padding: '7px 12px' }}
@@ -2337,12 +2336,13 @@ export default function App() {
 
                   {syncRole === 'owner' && (
                     <div style={{ marginTop: 10 }}>
-                      <div className="row" style={{ marginBottom: 6 }}>
+                      <div className="row row-wrap" style={{ marginBottom: 6 }}>
                         <input
                           type="password"
                           inputMode="numeric"
                           maxLength={4}
                           placeholder="نیا 4 ہندسوں کا سنک کوڈ"
+                          style={{ flex: 1, minWidth: 140 }}
                           value={newSyncPinInput}
                           onChange={(e) =>
                             setNewSyncPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))
@@ -2615,12 +2615,13 @@ export default function App() {
               <p className="k">
                 ایپ کھولتے وقت پن کوڈ لگائیں تاکہ کوئی دوسرا ریکارڈ نہ دیکھ سکے یا تبدیل نہ کرے۔
               </p>
-              <div className="row">
+              <div className="row row-wrap">
                 <input
                   type="password"
                   inputMode="numeric"
                   maxLength={4}
                   placeholder="4 ہندسوں کا پن (مثلاً 1234)"
+                  style={{ flex: 1, minWidth: 140 }}
                   value={newPinInput}
                   onChange={(e) => setNewPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
                 />
@@ -2865,17 +2866,25 @@ export default function App() {
               QistNova
             </span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
             <PWAInstallButton compact />
             <button
               className={syncWorkspace ? 's' : ''}
-              style={{ minHeight: 36, padding: '6px 11px', fontSize: 12 }}
+              style={{
+                minHeight: 36,
+                padding: '6px 11px',
+                fontSize: 12,
+                maxWidth: 145,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
               onClick={() => {
                 setEditId(null);
                 setTab('more');
               }}
             >
-              {syncWorkspace ? `لائیو · ${syncWorkspace.contactDisplay}` : 'سنک جوڑیں'}
+              {syncWorkspace ? 'لائیو سنک ✓' : 'سنک جوڑیں'}
             </button>
           </div>
         </header>
