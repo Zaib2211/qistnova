@@ -1,0 +1,6 @@
+{
+  "name": "Qist Manager",
+  "description": "Installment and customer payment tracker migrated from Zaib2211/Qist-Manager.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

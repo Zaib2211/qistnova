@@ -1,0 +1,209 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCustomerId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPhoneKey(phoneKey) {
+      return phoneKey is string && phoneKey.size() >= 10 && phoneKey.size() <= 15 && phoneKey.matches('^[0-9]{10,15}$');
+    }
+
+    function isValidSha256(val) {
+      return val is string && val.size() == 64 && val.matches('^[a-f0-9]{64}$');
+    }
+
+    function isWorkspaceMember(phoneKey) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/workspaces/$(phoneKey)/members/$(request.auth.uid));
+    }
+
+    function isWorkspaceOwner(phoneKey) {
+      return isVerifiedUser() &&
+        get(/databases/$(database)/documents/workspaces/$(phoneKey)).data.ownerUid == request.auth.uid;
+    }
+
+    function isValidUserSyncProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'activePhoneKey', 'contactDisplay', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'activePhoneKey', 'contactDisplay', 'updatedAt']) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid == userId &&
+        isValidPhoneKey(data.activePhoneKey) &&
+        data.contactDisplay is string && data.contactDisplay.size() >= 4 && data.contactDisplay.size() <= 24 &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidWorkspace(data, phoneKey) {
+      return data.keys().hasAll(['phoneKey', 'contactDisplay', 'shopName', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['phoneKey', 'contactDisplay', 'shopName', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        isValidPhoneKey(data.phoneKey) && data.phoneKey == phoneKey &&
+        data.contactDisplay is string && data.contactDisplay.size() >= 4 && data.contactDisplay.size() <= 24 &&
+        data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 80 &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidWorkspaceSecret(data) {
+      return data.keys().hasAll(['pinHash', 'ownerUid', 'updatedAt']) &&
+        data.keys().hasOnly(['pinHash', 'ownerUid', 'updatedAt']) &&
+        isValidSha256(data.pinHash) &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidWorkspaceMember(data, memberUid) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'deviceLabel', 'pinProof', 'joinedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'role', 'deviceLabel', 'pinProof', 'joinedAt']) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid == memberUid &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.role is string && data.role.size() <= 16 && (data.role == 'owner' || data.role == 'editor') &&
+        data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 60 &&
+        isValidSha256(data.pinProof) &&
+        data.joinedAt is timestamp && data.joinedAt == request.time;
+    }
+
+    function isValidCustomerRecord(data, customerId) {
+      return data.keys().hasAll(['id', 'name', 'product', 'phone', 'cost', 'down', 'monthly', 'months', 'total', 'paid', 'pay', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'product', 'phone', 'dueDay', 'guarantorName', 'guarantorPhone', 'cnic', 'cost', 'down', 'monthly', 'months', 'total', 'paid', 'pay', 'updatedBy', 'updatedAt']) &&
+        isValidCustomerId(data.id) && data.id == customerId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.product is string && data.product.size() <= 160 &&
+        data.phone is string && data.phone.size() <= 32 &&
+        (!('dueDay' in data) || (data.dueDay is number && data.dueDay >= 1 && data.dueDay <= 31)) &&
+        (!('guarantorName' in data) || (data.guarantorName is string && data.guarantorName.size() <= 120)) &&
+        (!('guarantorPhone' in data) || (data.guarantorPhone is string && data.guarantorPhone.size() <= 32)) &&
+        (!('cnic' in data) || (data.cnic is string && data.cnic.size() <= 32)) &&
+        data.cost is number && data.cost >= 0 &&
+        data.down is number && data.down >= 0 &&
+        data.monthly is number && data.monthly >= 0 &&
+        data.months is number && data.months >= 0 &&
+        data.total is number && data.total >= 0 &&
+        data.paid is number && data.paid >= 0 &&
+        data.pay is list && data.pay.size() <= 360 &&
+        (data.pay.size() == 0 || (
+          data.pay[0] is map &&
+          data.pay[0].keys().hasAll(['d', 'a']) &&
+          data.pay[0].keys().hasOnly(['d', 'a']) &&
+          data.pay[0].d is string && data.pay[0].d.size() <= 20 &&
+          data.pay[0].a is number && data.pay[0].a >= 0
+        )) &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 && data.updatedBy == request.auth.uid &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isVerifiedUser() && isValidId(userId) && request.auth.uid == userId &&
+        isValidUserSyncProfile(incoming(), userId);
+      allow update: if isVerifiedUser() && isValidId(userId) && request.auth.uid == userId &&
+        isValidUserSyncProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['activePhoneKey', 'contactDisplay', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    match /workspaces/{phoneKey} {
+      allow get: if isValidPhoneKey(phoneKey) && isWorkspaceMember(phoneKey);
+      allow list: if false;
+      allow create: if isVerifiedUser() && isValidPhoneKey(phoneKey) &&
+        isValidWorkspace(incoming(), phoneKey) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        existsAfter(/databases/$(database)/documents/workspaces/$(phoneKey)/secrets/join) &&
+        existsAfter(/databases/$(database)/documents/workspaces/$(phoneKey)/members/$(request.auth.uid));
+      allow update: if isVerifiedUser() && isValidPhoneKey(phoneKey) &&
+        isValidWorkspace(incoming(), phoneKey) &&
+        existing().ownerUid == request.auth.uid &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().phoneKey == existing().phoneKey &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['contactDisplay', 'shopName', 'updatedAt']);
+      allow delete: if false;
+
+      match /secrets/{secretId} {
+        allow get: if isValidPhoneKey(phoneKey) && secretId == 'join' && isWorkspaceOwner(phoneKey);
+        allow list: if false;
+        allow create: if isVerifiedUser() && isValidPhoneKey(phoneKey) && secretId == 'join' &&
+          isValidWorkspaceSecret(incoming()) &&
+          incoming().ownerUid == request.auth.uid &&
+          getAfter(/databases/$(database)/documents/workspaces/$(phoneKey)).data.ownerUid == request.auth.uid;
+        allow update: if isVerifiedUser() && isValidPhoneKey(phoneKey) && secretId == 'join' &&
+          isValidWorkspaceSecret(incoming()) &&
+          isWorkspaceOwner(phoneKey) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['pinHash', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /members/{memberUid} {
+        allow get: if isValidPhoneKey(phoneKey) && isValidId(memberUid) &&
+          isWorkspaceMember(phoneKey) && (memberUid == request.auth.uid || isWorkspaceOwner(phoneKey));
+        allow list: if isValidPhoneKey(phoneKey) && isWorkspaceOwner(phoneKey);
+        allow create: if isVerifiedUser() && isValidPhoneKey(phoneKey) && isValidId(memberUid) &&
+          memberUid == request.auth.uid &&
+          isValidWorkspaceMember(incoming(), memberUid) &&
+          (
+            (
+              incoming().role == 'owner' &&
+              getAfter(/databases/$(database)/documents/workspaces/$(phoneKey)).data.ownerUid == request.auth.uid &&
+              incoming().pinProof == getAfter(/databases/$(database)/documents/workspaces/$(phoneKey)/secrets/join).data.pinHash
+            ) || (
+              incoming().role == 'editor' &&
+              exists(/databases/$(database)/documents/workspaces/$(phoneKey)) &&
+              incoming().pinProof == get(/databases/$(database)/documents/workspaces/$(phoneKey)/secrets/join).data.pinHash
+            )
+          );
+        allow update: if false;
+        allow delete: if isValidPhoneKey(phoneKey) && isValidId(memberUid) &&
+          (
+            (memberUid == request.auth.uid && existing().role != 'owner') ||
+            (isWorkspaceOwner(phoneKey) && memberUid != request.auth.uid)
+          );
+      }
+
+      match /customers/{customerId} {
+        allow get: if isValidPhoneKey(phoneKey) && isValidCustomerId(customerId) && isWorkspaceMember(phoneKey);
+        allow list: if isValidPhoneKey(phoneKey) && isWorkspaceMember(phoneKey);
+        allow create: if isVerifiedUser() && isValidPhoneKey(phoneKey) && isValidCustomerId(customerId) &&
+          isValidCustomerRecord(incoming(), customerId) &&
+          isWorkspaceMember(phoneKey);
+        allow update: if isVerifiedUser() && isValidPhoneKey(phoneKey) && isValidCustomerId(customerId) &&
+          isValidCustomerRecord(incoming(), customerId) &&
+          isWorkspaceMember(phoneKey) &&
+          incoming().id == existing().id &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'product', 'phone', 'dueDay', 'guarantorName', 'guarantorPhone', 'cnic',
+            'cost', 'down', 'monthly', 'months', 'total', 'paid', 'pay', 'updatedBy', 'updatedAt'
+          ]);
+        allow delete: if isValidPhoneKey(phoneKey) && isValidCustomerId(customerId) && isWorkspaceMember(phoneKey);
+      }
+    }
+  }
+}
