@@ -28,8 +28,14 @@ import {
   buildCustomerLedger,
   createReceiptPdfFile,
   downloadReceiptPdf,
+  getReceiptPdfBase64,
   renderReceiptImage,
 } from './utils/receiptPdf';
+import {
+  isNativeApp,
+  saveAndShareBase64File,
+  saveAndShareTextFile,
+} from './lib/nativeFiles';
 import {
   downloadMonthlyReportCsv,
   downloadMonthlyReportPdf,
@@ -298,6 +304,9 @@ export default function App() {
   const [syncPinInput, setSyncPinInput] = useState('');
   const [syncShopInput, setSyncShopInput] = useState('QistNova');
   const [newSyncPinInput, setNewSyncPinInput] = useState('');
+  const nativeApk = isNativeApp();
+  const [syncAnonNeedsEnable, setSyncAnonNeedsEnable] = useState(false);
+  const driveFileInputRef = useRef<HTMLInputElement | null>(null);
   const [syncMembers, setSyncMembers] = useState<WorkspaceMemberInfo[]>([]);
 
   useEffect(() => {
@@ -773,7 +782,7 @@ export default function App() {
     setReceiptPreview({ customer: c, dataUrl });
   }
 
-  function handleDownloadPreviewPdf(c: Customer) {
+  async function handleDownloadPreviewPdf(c: Customer) {
     if (window.Android?.createReceipt) {
       const ledger = buildCustomerLedger(c);
       window.Android.createReceipt(
@@ -786,6 +795,23 @@ export default function App() {
           date: new Date().toLocaleDateString('en-PK'),
         })
       );
+      return;
+    }
+    if (nativeApk) {
+      try {
+        const { base64, fileName } = getReceiptPdfBase64(c);
+        const shared = await saveAndShareBase64File(
+          fileName,
+          base64,
+          'اردو کھاتہ رسید PDF',
+          `${c.name} - اردو کھاتہ رسید`
+        );
+        if (shared) {
+          showToast('رسید PDF محفوظ یا شیئر کرنے کے لیے تیار ہے');
+        }
+      } catch {
+        showToast('PDF محفوظ کرنے میں مسئلہ آیا');
+      }
       return;
     }
     downloadReceiptPdf(c);
@@ -808,6 +834,24 @@ export default function App() {
       `کل دیا: Rs. ${formatNum(ledger.totalGave)}\n` +
       `کل ملا: Rs. ${formatNum(ledger.totalGot)}\n` +
       `بقایا رقم: Rs. ${formatNum(ledger.remaining)}`;
+
+    if (nativeApk) {
+      try {
+        const { base64, fileName } = getReceiptPdfBase64(c);
+        const shared = await saveAndShareBase64File(
+          fileName,
+          base64,
+          'PDF واٹس ایپ پر بھیجیں',
+          caption
+        );
+        if (shared) {
+          showToast('کھاتہ PDF شیئر ہو گئی');
+        }
+      } catch {
+        openWhatsAppUrl(p, caption);
+      }
+      return;
+    }
 
     const { file, fileName } = createReceiptPdfFile(c);
 
@@ -837,7 +881,7 @@ export default function App() {
     showToast(`${fileName} ڈاؤن لوڈ ہو گئی — واٹس ایپ میں فائل منسلک کر کے بھیج دیں`);
   }
 
-  function exportBackup() {
+  async function exportBackup() {
     const t = JSON.stringify(
       {
         app: 'QistNova',
@@ -852,11 +896,29 @@ export default function App() {
       window.Android.saveBackup(t);
       return;
     }
+    const fileName = `QistNova-Backup-${new Date().toISOString().slice(0, 10)}.json`;
+    if (nativeApk) {
+      try {
+        const shared = await saveAndShareTextFile(
+          fileName,
+          t,
+          'application/json',
+          'QistNova بیک اپ محفوظ کریں',
+          'QistNova بیک اپ فائل'
+        );
+        if (shared) {
+          showToast('بیک اپ محفوظ یا شیئر کرنے کے لیے تیار ہے');
+        }
+      } catch {
+        showToast('بیک اپ محفوظ کرنے میں مسئلہ آیا');
+      }
+      return;
+    }
     const blob = new Blob([t], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `QistNova-Backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = fileName;
     a.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1500);
   }
@@ -2111,14 +2173,66 @@ export default function App() {
     showToast('پن لاک ہٹا دیا گیا');
   }
 
+  async function handleNativeDriveBackupSave() {
+    const payload = JSON.stringify(
+      {
+        app: 'QistNova',
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        customers,
+      },
+      null,
+      2
+    );
+    const fileName = `QistNova-Backup-${new Date().toISOString().slice(0, 10)}.json`;
+    setDriveBusy(true);
+    try {
+      const shared = await saveAndShareTextFile(
+        fileName,
+        payload,
+        'application/json',
+        'گوگل ڈرائیو / فون پر بیک اپ محفوظ کریں',
+        'QistNova بیک اپ — Drive یا Files میں محفوظ کریں'
+      );
+      if (shared) {
+        recordDriveBackupTime(new Date().toISOString());
+        showToast('بیک اپ تیار ہے — Drive یا Files منتخب کریں');
+      }
+    } catch {
+      showToast('بیک اپ شیئر کرنے میں مسئلہ آیا');
+    } finally {
+      setDriveBusy(false);
+    }
+  }
+
   async function handleSyncGoogleSignIn() {
     setSyncBusy(true);
+    setSyncAnonNeedsEnable(false);
     try {
       const user = await signInWithGoogleForSync();
       setSyncUser(user);
-      showToast(`${user.email || 'گوگل اکاؤنٹ'} سائن ان ہو گیا`);
+      showToast(
+        user.isAnonymous
+          ? 'کلاؤڈ سنک تیار ہے — اب رابطہ نمبر اور کوڈ درج کریں'
+          : `${user.email || 'گوگل اکاؤنٹ'} سائن ان ہو گیا`
+      );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'گوگل سائن ان ناکام رہا');
+      const msg = err instanceof Error ? err.message : '';
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (
+        code.includes('operation-not-allowed') ||
+        code.includes('admin-restricted-operation') ||
+        msg.includes('operation-not-allowed') ||
+        msg.includes('admin-restricted-operation')
+      ) {
+        setSyncAnonNeedsEnable(true);
+        showToast('Firebase میں Anonymous سائن ان آن کریں یا بیک اپ شیئر کریں');
+      } else {
+        showToast(msg || 'سائن ان ناکام رہا');
+      }
     } finally {
       setSyncBusy(false);
     }
@@ -2126,7 +2240,7 @@ export default function App() {
 
   async function handleCreatePhoneWorkspace() {
     if (!syncUser) {
-      showToast('پہلے گوگل سے سائن ان کریں');
+      showToast(nativeApk ? 'پہلے کلاؤڈ سنک شروع کریں' : 'پہلے گوگل سے سائن ان کریں');
       return;
     }
     const phoneKey = normalizePhoneKey(syncPhoneInput);
@@ -2211,17 +2325,24 @@ export default function App() {
   }
 
   function getMultiDeviceShareUrl(phoneKey: string): string {
+    if (nativeApk) {
+      return `https://github.com/Zaib2211/qistnova`;
+    }
     const base = window.location.origin + window.location.pathname;
     return `${base}?sync=${encodeURIComponent(phoneKey)}`;
   }
 
   function shareSyncLinkOnWhatsApp(ws: WorkspaceMeta) {
     const link = getMultiDeviceShareUrl(ws.phoneKey);
-    const text =
-      `QistNova ایپ دوسرے موبائل پر کھولنے کا طریقہ:\n` +
-      `1) اس لنک کو کھولیں:\n${link}\n` +
-      `2) گوگل سے سائن ان کریں\n` +
-      `3) رابطہ نمبر (${ws.contactDisplay}) اور اپنا 4 ہندسوں کا سنک کوڈ درج کر کے "پرانا ڈیٹا اس موبائل میں لائیں" دبائیں۔`;
+    const text = nativeApk
+      ? `QistNova ایپ دوسرے موبائل پر جوڑنے کا طریقہ:\n` +
+        `1) دوسرے موبائل میں QistNova ایپ کھولیں اور "سنک" ٹیب میں جائیں۔\n` +
+        `2) "رابطہ نمبر کلاؤڈ سنک شروع کریں" دبائیں۔\n` +
+        `3) رابطہ نمبر (${ws.contactDisplay}) اور 4 ہندسوں کا سنک کوڈ درج کر کے "پرانا ڈیٹا اس موبائل میں لائیں" دبائیں۔`
+      : `QistNova ایپ دوسرے موبائل پر کھولنے کا طریقہ:\n` +
+        `1) اس لنک کو کھولیں:\n${link}\n` +
+        `2) گوگل سے سائن ان کریں\n` +
+        `3) رابطہ نمبر (${ws.contactDisplay}) اور اپنا 4 ہندسوں کا سنک کوڈ درج کر کے "پرانا ڈیٹا اس موبائل میں لائیں" دبائیں۔`;
     const a = document.createElement('a');
     a.href = `https://wa.me/?text=${encodeURIComponent(text)}`;
     a.target = '_blank';
@@ -2249,24 +2370,69 @@ export default function App() {
               </p>
 
               {!syncUser ? (
-                <button
-                  type="button"
-                  className="gsi-material-button"
-                  disabled={syncBusy}
-                  onClick={handleSyncGoogleSignIn}
-                >
-                  <div className="gsi-material-button-content-wrapper">
-                    <span className="gsi-material-button-contents">
-                      {syncBusy
-                        ? 'سائن ان ہو رہا ہے...'
-                        : 'ملٹی ڈیوائس سنک کے لیے گوگل سے سائن ان کریں'}
-                    </span>
-                  </div>
-                </button>
+                <div>
+                  {nativeApk ? (
+                    <button
+                      type="button"
+                      disabled={syncBusy}
+                      style={{ width: '100%' }}
+                      onClick={handleSyncGoogleSignIn}
+                    >
+                      {syncBusy ? 'رابطہ ہو رہا ہے...' : 'رابطہ نمبر کلاؤڈ سنک شروع کریں'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="gsi-material-button"
+                      disabled={syncBusy}
+                      onClick={handleSyncGoogleSignIn}
+                    >
+                      <div className="gsi-material-button-content-wrapper">
+                        <span className="gsi-material-button-contents">
+                          {syncBusy
+                            ? 'سائن ان ہو رہا ہے...'
+                            : 'ملٹی ڈیوائس سنک کے لیے گوگل سے سائن ان کریں'}
+                        </span>
+                      </div>
+                    </button>
+                  )}
+
+                  {syncAnonNeedsEnable && (
+                    <div className="c rr" style={{ marginTop: 10 }}>
+                      <b style={{ fontSize: 13 }}>فون ایپ لائیو سنک آن کرنے کا طریقہ</b>
+                      <p className="k" style={{ marginTop: 4, marginBottom: 8 }}>
+                        فون ایپ سے براہِ راست کلاؤڈ سنک چلانے کے لیے اپنے Firebase پروجیکٹ میں{' '}
+                        <b>Anonymous</b> آپشن آن کریں:
+                      </p>
+                      <a
+                        href="https://console.firebase.google.com/project/gen-lang-client-0670735761/authentication/providers"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{
+                          color: 'var(--ac)',
+                          fontWeight: 700,
+                          fontSize: 13,
+                          textDecoration: 'underline',
+                          display: 'inline-block',
+                        }}
+                      >
+                        Firebase Authentication کھولیں ← Anonymous آن کریں
+                      </a>
+                      <button
+                        type="button"
+                        className="s"
+                        style={{ width: '100%', marginTop: 10 }}
+                        onClick={() => void exportBackup()}
+                      >
+                        دوسرے موبائل کے لیے پورا ڈیٹا شیئر کریں (WhatsApp / Drive)
+                      </button>
+                    </div>
+                  )}
+                </div>
               ) : !syncWorkspace ? (
                 <div>
                   <div className="k" style={{ marginBottom: 6 }}>
-                    لاگ ان اکاؤنٹ: <b>{syncUser.email}</b>
+                    لاگ ان سیشن: <b>{syncUser.email || 'فون کلاؤڈ سنک سیشن فعال'}</b>
                   </div>
                   <label>کاروباری رابطہ نمبر</label>
                   <input
@@ -2425,7 +2591,8 @@ export default function App() {
                               <div>
                                 <b style={{ fontSize: 13 }}>{m.deviceLabel}</b>
                                 <div className="k">
-                                  {m.email} · {m.role === 'owner' ? 'مالک' : 'منسلک'}
+                                  {m.email === 'user@qistnova.app' ? 'فون ایپ' : m.email} ·{' '}
+                                  {m.role === 'owner' ? 'مالک' : 'منسلک'}
                                 </div>
                               </div>
                               {m.role !== 'owner' && (
@@ -2475,16 +2642,58 @@ export default function App() {
             <div className="c">
               <div className="row">
                 <b>گوگل ڈرائیو بیک اپ</b>
-                <span className={`tag ${!driveNeedsAuth && driveToken ? '' : 'r'}`}>
-                  {!driveNeedsAuth && driveToken ? 'منسلک' : 'منسلک نہیں'}
+                <span
+                  className={`tag ${
+                    nativeApk ? (lastDriveBackupAt ? '' : 'r') : !driveNeedsAuth && driveToken ? '' : 'r'
+                  }`}
+                >
+                  {nativeApk
+                    ? lastDriveBackupAt
+                      ? 'محفوظ ہے'
+                      : 'بیک اپ کریں'
+                    : !driveNeedsAuth && driveToken
+                      ? 'منسلک'
+                      : 'منسلک نہیں'}
                 </span>
               </div>
               <p className="k">
-                اپنا جی میل اکاؤنٹ جوڑیں اور QistNova کا بیک اپ سیدھا گوگل ڈرائیو پر محفوظ یا بحال
-                کریں۔
+                {nativeApk
+                  ? 'اپنا مکمل کھاتہ بیک اپ سیدھا گوگل ڈرائیو یا فون میں محفوظ کریں، اور کسی بھی محفوظ فائل سے واپس بحال کریں۔'
+                  : 'اپنا جی میل اکاؤنٹ جوڑیں اور QistNova کا بیک اپ سیدھا گوگل ڈرائیو پر محفوظ یا بحال کریں۔'}
               </p>
 
-              {driveNeedsAuth || !driveToken ? (
+              {nativeApk ? (
+                <div>
+                  {lastDriveBackupAt && (
+                    <div className="k" style={{ marginBottom: 10 }}>
+                      آخری بیک اپ: {new Date(lastDriveBackupAt).toLocaleString()}
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <button disabled={driveBusy} onClick={() => void handleNativeDriveBackupSave()}>
+                      {driveBusy ? 'تیار ہو رہا ہے...' : 'گوگل ڈرائیو / فون پر بیک اپ محفوظ کریں'}
+                    </button>
+                    <button
+                      type="button"
+                      className="s"
+                      disabled={driveBusy}
+                      onClick={() => driveFileInputRef.current?.click()}
+                    >
+                      گوگل ڈرائیو / فائل سے بحال کریں
+                    </button>
+                    <input
+                      ref={driveFileInputRef}
+                      type="file"
+                      accept=".json,application/json,text/plain"
+                      style={{ display: 'none' }}
+                      onChange={(e) => {
+                        restoreFromFile(e.target.files?.[0]);
+                        e.target.value = '';
+                      }}
+                    />
+                  </div>
+                </div>
+              ) : driveNeedsAuth || !driveToken ? (
                 <button
                   type="button"
                   className="gsi-material-button"
@@ -2569,43 +2778,55 @@ export default function App() {
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div className="c">
-              <div className="row">
-                <b>موبائل ایپ انسٹال (Android / iPhone)</b>
-                <span className={`tag ${isInstalled ? '' : 'r'}`}>
-                  {isInstalled ? 'انسٹال ہے' : 'ویب ایپ'}
-                </span>
+            {nativeApk ? (
+              <div className="c">
+                <div className="row">
+                  <b>اینڈرائیڈ ایپ (APK)</b>
+                  <span className="tag">انسٹال ہے</span>
+                </div>
+                <p className="k" style={{ marginBottom: 0 }}>
+                  آپ QistNova کی مکمل اینڈرائیڈ ایپ استعمال کر رہے ہیں — تمام کھاتے بغیر انٹرنیٹ کے بھی فون میں محفوظ رہتے ہیں ✓
+                </p>
               </div>
-              <p className="k">
-                اس ایپ کو اپنے اینڈرائیڈ موبائل کی ہوم اسکرین پر مکمل ایپ کی طرح انسٹال کریں — بغیر انٹرنیٹ بھی کھلتی ہے۔
-              </p>
-              {isInstalled ? (
-                <div className="k pos" style={{ fontWeight: 600 }}>
-                  یہ ایپ آپ کے موبائل پر انسٹال ہو چکی ہے ✓
+            ) : (
+              <div className="c">
+                <div className="row">
+                  <b>موبائل ایپ انسٹال (Android / iPhone)</b>
+                  <span className={`tag ${isInstalled ? '' : 'r'}`}>
+                    {isInstalled ? 'انسٹال ہے' : 'ویب ایپ'}
+                  </span>
                 </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <PWAInstallButton />
-                  <div className="k" style={{ lineHeight: 1.75 }}>
-                    1) لنک کاپی کر کے Android Chrome میں کھولیں۔
-                    <br />
-                    2) Chrome مینو (⋮) میں جا کر <b>Install app</b> یا <b>Add to Home screen</b> دبائیں۔
+                <p className="k">
+                  اس ایپ کو اپنے اینڈرائیڈ موبائل کی ہوم اسکرین پر مکمل ایپ کی طرح انسٹال کریں — بغیر انٹرنیٹ بھی کھلتی ہے۔
+                </p>
+                {isInstalled ? (
+                  <div className="k pos" style={{ fontWeight: 600 }}>
+                    یہ ایپ آپ کے موبائل پر انسٹال ہو چکی ہے ✓
                   </div>
-                  <button
-                    type="button"
-                    className="s"
-                    onClick={() => {
-                      navigator.clipboard
-                        ?.writeText(window.location.origin)
-                        .then(() => showToast('ایپ کا لنک کاپی ہو گیا، اب Android Chrome میں کھولیں'))
-                        .catch(() => showToast('لنک کاپی نہیں ہو سکا'));
-                    }}
-                  >
-                    <Smartphone size={15} /> Chrome میں کھولنے کے لیے لنک کاپی کریں
-                  </button>
-                </div>
-              )}
-            </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <PWAInstallButton />
+                    <div className="k" style={{ lineHeight: 1.75 }}>
+                      1) لنک کاپی کر کے Android Chrome میں کھولیں۔
+                      <br />
+                      2) Chrome مینو (⋮) میں جا کر <b>Install app</b> یا <b>Add to Home screen</b> دبائیں۔
+                    </div>
+                    <button
+                      type="button"
+                      className="s"
+                      onClick={() => {
+                        navigator.clipboard
+                          ?.writeText(window.location.origin)
+                          .then(() => showToast('ایپ کا لنک کاپی ہو گیا، اب Android Chrome میں کھولیں'))
+                          .catch(() => showToast('لنک کاپی نہیں ہو سکا'));
+                      }}
+                    >
+                      <Smartphone size={15} /> Chrome میں کھولنے کے لیے لنک کاپی کریں
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="c">
               <div className="row">

@@ -1,4 +1,4 @@
-import { GoogleAuthProvider, signInWithPopup, User } from 'firebase/auth';
+import { GoogleAuthProvider, signInAnonymously, signInWithPopup, User } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -15,6 +15,7 @@ import {
 } from 'firebase/firestore';
 import { Customer } from '../data/seed';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import { isNativeApp } from './nativeFiles';
 
 export interface UserSyncProfile {
   uid: string;
@@ -40,6 +41,10 @@ const syncGoogleProvider = new GoogleAuthProvider();
 syncGoogleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export async function signInWithGoogleForSync(): Promise<User> {
+  if (isNativeApp()) {
+    const result = await signInAnonymously(auth);
+    return result.user;
+  }
   const result = await signInWithPopup(auth, syncGoogleProvider);
   return result.user;
 }

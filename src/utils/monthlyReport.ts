@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import { Customer } from '../data/seed';
+import { isNativeApp, saveAndShareBase64File, saveAndShareTextFile } from '../lib/nativeFiles';
 
 export interface MonthlyReportRow {
   c: Customer;
@@ -71,9 +72,19 @@ export function downloadMonthlyReportCsv(
 
   // UTF-8 BOM so Excel displays Urdu cleanly
   const csvContent = '\uFEFF' + lines.join('\r\n');
+  const fileName = `Mahana-Report-${monthStr}.csv`;
+  if (isNativeApp()) {
+    void saveAndShareTextFile(
+      fileName,
+      csvContent,
+      'text/csv;charset=utf-8;',
+      'ماہانہ رپورٹ Excel / CSV',
+      `QistNova ماہانہ رپورٹ (${monthStr})`
+    );
+    return fileName;
+  }
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
-  const fileName = `Mahana-Report-${monthStr}.csv`;
   const a = document.createElement('a');
   a.href = url;
   a.download = fileName;
@@ -234,6 +245,16 @@ export function downloadMonthlyReportPdf(
     format: [pageW, Math.max(842, drawH + margin * 2)],
   });
   doc.addImage(imgData, 'PNG', margin, margin, drawW, drawH);
+  if (isNativeApp()) {
+    const dataUri = doc.output('datauristring');
+    void saveAndShareBase64File(
+      fileName,
+      dataUri,
+      'ماہانہ قسط رپورٹ PDF',
+      `QistNova ماہانہ رپورٹ — ${monthLabelUrdu}`
+    );
+    return fileName;
+  }
   doc.save(fileName);
   return fileName;
 }

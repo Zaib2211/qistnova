@@ -287,6 +287,13 @@ export function createReceiptPdfFile(c: Customer): { file: File; fileName: strin
   return { file, fileName };
 }
 
+export function getReceiptPdfBase64(c: Customer): { base64: string; fileName: string } {
+  const { doc, fileName } = buildReceiptPdfDoc(c);
+  const dataUri = doc.output('datauristring');
+  const base64 = dataUri.includes(',') ? dataUri.split(',')[1] : dataUri;
+  return { base64, fileName };
+}
+
 export function downloadReceiptPdf(c: Customer): string {
   const { doc, fileName } = buildReceiptPdfDoc(c);
   doc.save(fileName);
