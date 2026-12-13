@@ -32,6 +32,9 @@ import {
   renderReceiptImage,
 } from './utils/receiptPdf';
 import {
+  authorizeNativeDrive,
+  getNativeDriveAccessToken,
+  getNativeDriveSession,
   isNativeApp,
   saveAndShareBase64File,
   saveAndShareTextFile,
@@ -274,7 +277,7 @@ export default function App() {
   } | null>(null);
 
   // Google Drive Auth & Backup state
-  const [driveUser, setDriveUser] = useState<User | null>(null);
+  const [driveUser, setDriveUser] = useState<Pick<User, 'uid' | 'email'> | null>(null);
   const [driveToken, setDriveToken] = useState<string | null>(null);
   const [driveNeedsAuth, setDriveNeedsAuth] = useState(true);
   const [driveBusy, setDriveBusy] = useState(false);
@@ -383,6 +386,36 @@ export default function App() {
   }, [driveAutoBackup]);
 
   useEffect(() => {
+    if (!nativeApk) return;
+    let active = true;
+    void (async () => {
+      try {
+        const session = await getNativeDriveSession();
+        if (!active) return;
+        setDriveUser({ uid: session.email, email: session.email });
+        setDriveGmailInput(session.email);
+        setDriveToken(session.accessToken);
+        setDriveNeedsAuth(false);
+        const existing = await findDriveBackupFile(session.accessToken);
+        if (!active) return;
+        setDriveBackupInfo(existing);
+        if (existing) {
+          lastAutoSavedSnapshotRef.current = JSON.stringify(customers);
+          setDriveAutoConfirmedFileId(existing.id);
+          if (existing.modifiedTime) recordDriveBackupTime(existing.modifiedTime);
+        }
+      } catch {
+        if (active) {
+          setDriveUser(null);
+          setDriveNeedsAuth(true);
+        }
+      }
+    })();
+    return () => { active = false; };
+  }, [nativeApk]);
+
+  useEffect(() => {
+    if (nativeApk) return;
     const unsub = initDriveAuth(
       async (user, token) => {
         setDriveUser(user);
@@ -412,7 +445,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (nativeApk || !driveAutoBackup || !driveToken || !driveAutoConfirmedFileId) {
+    if (!driveAutoBackup || (!nativeApk && !driveToken) || !driveAutoConfirmedFileId) {
       return;
     }
     const snapshot = JSON.stringify(customers);
@@ -421,7 +454,8 @@ export default function App() {
     }
 
     const timer = window.setTimeout(async () => {
-      const token = driveToken || getCachedDriveToken();
+      let token: string | null = null;
+      try { token = nativeApk ? await getNativeDriveAccessToken() : driveToken || getCachedDriveToken(); } catch { return; }
       if (!token) return;
       const payload = JSON.stringify(
         {
@@ -2091,7 +2125,17 @@ export default function App() {
 
     setDriveBusy(true);
     try {
-      const { user, accessToken } = await signInWithGoogleForDrive(typedGmail || undefined);
+      let user: Pick<User, 'uid' | 'email'>;
+      let accessToken: string;
+      if (nativeApk) {
+        const nativeResult = await authorizeNativeDrive(typedGmail || undefined);
+        user = { uid: nativeResult.email, email: nativeResult.email };
+        accessToken = nativeResult.accessToken;
+      } else {
+        const webResult = await signInWithGoogleForDrive(typedGmail || undefined);
+        user = webResult.user;
+        accessToken = webResult.accessToken;
+      }
       setDriveUser(user);
       setDriveToken(accessToken);
       setDriveNeedsAuth(false);
@@ -2146,8 +2190,15 @@ export default function App() {
     }
   }
 
+  async function getCurrentDriveAccessToken(): Promise<string | null> {
+    if (nativeApk) {
+      try { return await getNativeDriveAccessToken(); } catch { return null; }
+    }
+    return driveToken || getCachedDriveToken();
+  }
+
   async function handleSaveToGoogleDrive() {
-    const token = driveToken || getCachedDriveToken();
+    const token = await getCurrentDriveAccessToken();
     if (!token) {
       setDriveNeedsAuth(true);
       showToast('پہلے جی میل سے سائن ان کریں');
@@ -2206,7 +2257,7 @@ export default function App() {
   }
 
   async function handleRestoreFromGoogleDrive() {
-    const token = driveToken || getCachedDriveToken();
+    const token = await getCurrentDriveAccessToken();
     if (!token) {
       setDriveNeedsAuth(true);
       showToast('پہلے جی میل سے سائن ان کریں');
@@ -2807,18 +2858,16 @@ export default function App() {
                     </div>
                   )}
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    <button disabled={driveBusy} onClick={() => void handleNativeDriveBackupSave()}>
-                      {driveBusy
-                        ? 'گوگل ڈرائیو کھل رہی ہے...'
-                        : 'گوگل ڈرائیو میں بیک اپ محفوظ کریں'}
+                    <button disabled={driveBusy} onClick={() => void (driveUser ? handleSaveToGoogleDrive() : handleGoogleDriveLogin())}>
+                      {driveBusy ? 'گوگل ڈرائیو سے رابطہ ہو رہا ہے...' : driveUser ? 'ابھی گوگل ڈرائیو بیک اپ محفوظ کریں' : 'جی میل منسلک کریں اور بیک اپ چلائیں'}
                     </button>
                     <button
                       type="button"
                       className="s"
                       disabled={driveBusy}
-                      onClick={() => driveFileInputRef.current?.click()}
+                      onClick={() => void handleRestoreFromGoogleDrive()}
                     >
-                      گوگل ڈرائیو / فائل سے بحال کریں
+                      گوگل ڈرائیو سے بیک اپ واپس لائیں
                     </button>
                     <input
                       ref={driveFileInputRef}
@@ -2832,8 +2881,7 @@ export default function App() {
                     />
                   </div>
                   <div className="k" style={{ marginTop: 10, lineHeight: 1.65 }}>
-                    بٹن دبانے پر سیدھا Google Drive کی Save اسکرین کھلے گی۔ ہر تبدیلی پر خودکار
-                    آن لائن بیک اپ کے لیے اوپر <b>ملٹی ڈیوائس کلاؤڈ سنک</b> آن رکھیں۔
+                    پہلی بار Gmail منسلک کرنے اور Drive کی اجازت دینے کے بعد، ہر نئی قسط یا ریکارڈ کی تبدیلی خودکار طور پر Google Drive میں محفوظ ہوگی۔
                   </div>
                 </div>
               ) : driveNeedsAuth || !driveToken ? (
