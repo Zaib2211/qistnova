@@ -5,10 +5,11 @@ interface QistNativePlugin {
     fileName: string;
     data: string;
     isBase64: boolean;
+    preferDrive?: boolean;
     mimeType: string;
     dialogTitle: string;
     shareText?: string;
-  }): Promise<{ ok: boolean }>;
+  }): Promise<{ ok: boolean; launchedDrive?: boolean }>;
 }
 
 const QistNative = registerPlugin<QistNativePlugin>('QistNative');
@@ -26,13 +27,15 @@ export async function saveAndShareTextFile(
   content: string,
   mimeType: string,
   dialogTitle: string,
-  shareText?: string
+  shareText?: string,
+  preferDrive = false
 ): Promise<boolean> {
   if (isNativeApp()) {
     await QistNative.saveAndShare({
       fileName,
       data: content,
       isBase64: false,
+      preferDrive,
       mimeType,
       dialogTitle,
       shareText: shareText || fileName,

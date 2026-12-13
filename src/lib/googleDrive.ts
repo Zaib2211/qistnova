@@ -41,9 +41,20 @@ export function initDriveAuth(
   });
 }
 
-export async function signInWithGoogleForDrive(): Promise<{ user: User; accessToken: string }> {
+export async function signInWithGoogleForDrive(
+  loginHint?: string
+): Promise<{ user: User; accessToken: string }> {
   try {
     isSigningIn = true;
+    const trimmedHint = loginHint?.trim();
+    if (trimmedHint) {
+      provider.setCustomParameters({
+        prompt: 'select_account',
+        login_hint: trimmedHint,
+      });
+    } else {
+      provider.setCustomParameters({ prompt: 'select_account' });
+    }
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
@@ -87,7 +98,8 @@ export async function findDriveBackupFile(accessToken: string): Promise<DriveBac
 export async function saveBackupToDrive(
   accessToken: string,
   jsonContent: string,
-  existingFileId?: string
+  existingFileId?: string,
+  customFileName?: string
 ): Promise<DriveBackupMeta> {
   if (existingFileId) {
     const res = await fetch(
@@ -113,7 +125,7 @@ export async function saveBackupToDrive(
 
   const boundary = '-------qistmanagerbackup314159';
   const metadata = JSON.stringify({
-    name: BACKUP_FILE_NAME,
+    name: customFileName || BACKUP_FILE_NAME,
     mimeType: 'application/json',
   });
   const body =

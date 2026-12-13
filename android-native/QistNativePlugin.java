@@ -1,5 +1,6 @@
 package com.qistnova.app;
 
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
 import android.net.Uri;
@@ -23,6 +24,7 @@ public class QistNativePlugin extends Plugin {
         String rawName = call.getString("fileName", "qistnova-file");
         String data = call.getString("data", "");
         boolean isBase64 = Boolean.TRUE.equals(call.getBoolean("isBase64", false));
+        boolean preferDrive = Boolean.TRUE.equals(call.getBoolean("preferDrive", false));
         String mimeType = call.getString("mimeType", "*/*");
         String dialogTitle = call.getString("dialogTitle", "Share");
         String shareText = call.getString("shareText", "");
@@ -68,17 +70,37 @@ public class QistNativePlugin extends Plugin {
             }
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
 
-            Intent chooser = Intent.createChooser(intent, dialogTitle);
-            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            if (getActivity() != null) {
-                getActivity().startActivity(chooser);
-            } else {
-                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                getContext().startActivity(chooser);
+            boolean launchedDrive = false;
+            if (preferDrive) {
+                try {
+                    Intent driveIntent = new Intent(intent);
+                    driveIntent.setPackage("com.google.android.apps.docs");
+                    if (getActivity() != null) {
+                        getActivity().startActivity(driveIntent);
+                    } else {
+                        driveIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        getContext().startActivity(driveIntent);
+                    }
+                    launchedDrive = true;
+                } catch (ActivityNotFoundException | SecurityException ignored) {
+                    launchedDrive = false;
+                }
+            }
+
+            if (!launchedDrive) {
+                Intent chooser = Intent.createChooser(intent, dialogTitle);
+                chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                if (getActivity() != null) {
+                    getActivity().startActivity(chooser);
+                } else {
+                    chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    getContext().startActivity(chooser);
+                }
             }
 
             JSObject ret = new JSObject();
             ret.put("ok", true);
+            ret.put("launchedDrive", launchedDrive);
             call.resolve(ret);
         } catch (Exception ex) {
             call.reject("Share failed: " + ex.getLocalizedMessage(), ex);

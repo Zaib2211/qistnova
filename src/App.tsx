@@ -279,6 +279,22 @@ export default function App() {
   const [driveNeedsAuth, setDriveNeedsAuth] = useState(true);
   const [driveBusy, setDriveBusy] = useState(false);
   const [driveBackupInfo, setDriveBackupInfo] = useState<DriveBackupMeta | null>(null);
+  const [driveGmailInput, setDriveGmailInput] = useState(() => {
+    try {
+      return localStorage.getItem('qist_drive_gmail') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [driveAutoBackup, setDriveAutoBackup] = useState(() => {
+    try {
+      return localStorage.getItem('qist_drive_auto_backup') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [driveAutoConfirmedFileId, setDriveAutoConfirmedFileId] = useState<string | null>(null);
+  const lastAutoSavedSnapshotRef = useRef<string>('');
   const [driveConfirm, setDriveConfirm] = useState<{
     title: string;
     message: string;
@@ -351,11 +367,30 @@ export default function App() {
   }, [mm]);
 
   useEffect(() => {
+    try {
+      localStorage.setItem('qist_drive_gmail', driveGmailInput);
+    } catch {
+      // Ignore
+    }
+  }, [driveGmailInput]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('qist_drive_auto_backup', driveAutoBackup ? '1' : '0');
+    } catch {
+      // Ignore
+    }
+  }, [driveAutoBackup]);
+
+  useEffect(() => {
     const unsub = initDriveAuth(
       async (user, token) => {
         setDriveUser(user);
         setDriveToken(token);
         setDriveNeedsAuth(false);
+        if (user.email) {
+          setDriveGmailInput(user.email);
+        }
         try {
           const meta = await findDriveBackupFile(token);
           setDriveBackupInfo(meta);
@@ -370,10 +405,50 @@ export default function App() {
         setDriveUser(user);
         setDriveToken(null);
         setDriveNeedsAuth(true);
+        setDriveAutoConfirmedFileId(null);
       }
     );
     return () => unsub();
   }, []);
+
+  useEffect(() => {
+    if (nativeApk || !driveAutoBackup || !driveToken || !driveAutoConfirmedFileId) {
+      return;
+    }
+    const snapshot = JSON.stringify(customers);
+    if (snapshot === lastAutoSavedSnapshotRef.current) {
+      return;
+    }
+
+    const timer = window.setTimeout(async () => {
+      const token = driveToken || getCachedDriveToken();
+      if (!token) return;
+      const payload = JSON.stringify(
+        {
+          app: 'QistNova',
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          customers,
+        },
+        null,
+        2
+      );
+      try {
+        const updated = await saveBackupToDrive(token, payload, driveAutoConfirmedFileId);
+        lastAutoSavedSnapshotRef.current = snapshot;
+        setDriveBackupInfo(updated);
+        recordDriveBackupTime(updated.modifiedTime || new Date().toISOString());
+      } catch (err) {
+        if (err instanceof Error && err.message === 'AUTH_EXPIRED') {
+          setDriveToken(null);
+          setDriveNeedsAuth(true);
+          setDriveAutoConfirmedFileId(null);
+        }
+      }
+    }, 2500);
+
+    return () => window.clearTimeout(timer);
+  }, [customers, nativeApk, driveAutoBackup, driveToken, driveAutoConfirmedFileId]);
 
   useEffect(() => {
     try {
@@ -1993,19 +2068,76 @@ export default function App() {
     );
   }
 
+  function buildDriveBackupPayload(): string {
+    return JSON.stringify(
+      {
+        app: 'QistNova',
+        version: 1,
+        gmail: driveGmailInput.trim() || driveUser?.email || undefined,
+        exportedAt: new Date().toISOString(),
+        customers,
+      },
+      null,
+      2
+    );
+  }
+
   async function handleGoogleDriveLogin() {
+    const typedGmail = driveGmailInput.trim();
+    if (typedGmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(typedGmail)) {
+      showToast('درست جی میل ایڈریس لکھیں (مثلاً name@gmail.com)');
+      return;
+    }
+
     setDriveBusy(true);
     try {
-      const { user, accessToken } = await signInWithGoogleForDrive();
+      const { user, accessToken } = await signInWithGoogleForDrive(typedGmail || undefined);
       setDriveUser(user);
       setDriveToken(accessToken);
       setDriveNeedsAuth(false);
-      const meta = await findDriveBackupFile(accessToken);
-      setDriveBackupInfo(meta);
-      if (meta?.modifiedTime) {
-        recordDriveBackupTime(meta.modifiedTime);
+      if (user.email) {
+        setDriveGmailInput(user.email);
       }
-      showToast(`${user.email || 'جی میل'} گوگل ڈرائیو سے منسلک ہو گیا`);
+
+      const existing = await findDriveBackupFile(accessToken);
+      setDriveBackupInfo(existing);
+      const payload = buildDriveBackupPayload();
+
+      if (!existing) {
+        const created = await saveBackupToDrive(accessToken, payload);
+        lastAutoSavedSnapshotRef.current = JSON.stringify(customers);
+        setDriveBackupInfo(created);
+        setDriveAutoConfirmedFileId(created.id);
+        recordDriveBackupTime(created.modifiedTime || new Date().toISOString());
+        showToast(`${user.email || 'جی میل'} منسلک ہو گیا اور بیک اپ گوگل ڈرائیو میں محفوظ ہو گیا ✓`);
+        return;
+      }
+
+      if (existing.modifiedTime) {
+        recordDriveBackupTime(existing.modifiedTime);
+      }
+      setDriveBusy(false);
+      const modifiedLabel = existing.modifiedTime
+        ? new Date(existing.modifiedTime).toLocaleString()
+        : 'پہلے سے موجود';
+      setDriveConfirm({
+        title: 'گوگل ڈرائیو پر بیک اپ محفوظ کریں؟',
+        message: `${user.email || 'جی میل'} منسلک ہو گیا۔ آپ کی گوگل ڈرائیو پر '${BACKUP_FILE_NAME}' (${modifiedLabel}) پہلے سے موجود ہے۔ کیا آپ اسے موجودہ ${customers.length} گاہکوں کے ریکارڈ سے اپڈیٹ کر کے آٹو بیک اپ چالو کرنا چاہتے ہیں؟`,
+        confirmLabel: 'جی ہاں، محفوظ کریں اور آٹو بیک اپ چلائیں',
+        onConfirm: async () => {
+          setDriveBusy(true);
+          try {
+            const updated = await saveBackupToDrive(accessToken, payload, existing.id);
+            lastAutoSavedSnapshotRef.current = JSON.stringify(customers);
+            setDriveBackupInfo(updated);
+            setDriveAutoConfirmedFileId(updated.id);
+            recordDriveBackupTime(updated.modifiedTime || new Date().toISOString());
+            showToast('گوگل ڈرائیو میں بیک اپ محفوظ ہو گیا اور آٹو بیک اپ آن ہے ✓');
+          } finally {
+            setDriveBusy(false);
+          }
+        },
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'گوگل سائن ان ناکام رہا';
       showToast(msg);
@@ -2021,16 +2153,7 @@ export default function App() {
       showToast('پہلے جی میل سے سائن ان کریں');
       return;
     }
-    const payload = JSON.stringify(
-      {
-        app: 'QistNova',
-        version: 1,
-        exportedAt: new Date().toISOString(),
-        customers,
-      },
-      null,
-      2
-    );
+    const payload = buildDriveBackupPayload();
 
     setDriveBusy(true);
     try {
@@ -2049,7 +2172,9 @@ export default function App() {
             setDriveBusy(true);
             try {
               const updated = await saveBackupToDrive(token, payload, existing.id);
+              lastAutoSavedSnapshotRef.current = JSON.stringify(customers);
               setDriveBackupInfo(updated);
+              setDriveAutoConfirmedFileId(updated.id);
               recordDriveBackupTime(updated.modifiedTime || new Date().toISOString());
               showToast('گوگل ڈرائیو بیک اپ اپڈیٹ ہو گیا');
             } finally {
@@ -2061,13 +2186,16 @@ export default function App() {
       }
 
       const created = await saveBackupToDrive(token, payload);
+      lastAutoSavedSnapshotRef.current = JSON.stringify(customers);
       setDriveBackupInfo(created);
+      setDriveAutoConfirmedFileId(created.id);
       recordDriveBackupTime(created.modifiedTime || new Date().toISOString());
       showToast('گوگل ڈرائیو پر نیا بیک اپ محفوظ ہو گیا');
     } catch (err) {
       if (err instanceof Error && err.message === 'AUTH_EXPIRED') {
         setDriveToken(null);
         setDriveNeedsAuth(true);
+        setDriveAutoConfirmedFileId(null);
         showToast('سیشن ختم ہو گیا، دوبارہ گوگل سائن ان کریں');
       } else {
         showToast(err instanceof Error ? err.message : 'ڈرائیو پر محفوظ نہیں ہو سکا');
@@ -2174,16 +2302,13 @@ export default function App() {
   }
 
   async function handleNativeDriveBackupSave() {
-    const payload = JSON.stringify(
-      {
-        app: 'QistNova',
-        version: 1,
-        exportedAt: new Date().toISOString(),
-        customers,
-      },
-      null,
-      2
-    );
+    const typedGmail = driveGmailInput.trim();
+    if (typedGmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(typedGmail)) {
+      showToast('درست جی میل ایڈریس لکھیں (مثلاً name@gmail.com)');
+      return;
+    }
+
+    const payload = buildDriveBackupPayload();
     const fileName = `QistNova-Backup-${new Date().toISOString().slice(0, 10)}.json`;
     setDriveBusy(true);
     try {
@@ -2191,15 +2316,18 @@ export default function App() {
         fileName,
         payload,
         'application/json',
-        'گوگل ڈرائیو / فون پر بیک اپ محفوظ کریں',
-        'QistNova بیک اپ — Drive یا Files میں محفوظ کریں'
+        'گوگل ڈرائیو میں بیک اپ محفوظ کریں',
+        typedGmail
+          ? `QistNova بیک اپ (${typedGmail})`
+          : 'QistNova بیک اپ — گوگل ڈرائیو میں محفوظ کریں',
+        true
       );
       if (shared) {
         recordDriveBackupTime(new Date().toISOString());
-        showToast('بیک اپ تیار ہے — Drive یا Files منتخب کریں');
+        showToast('گوگل ڈرائیو کھل رہا ہے — وہاں Save دبائیں');
       }
     } catch {
-      showToast('بیک اپ شیئر کرنے میں مسئلہ آیا');
+      showToast('گوگل ڈرائیو کھولنے میں مسئلہ آیا');
     } finally {
       setDriveBusy(false);
     }
@@ -2664,6 +2792,15 @@ export default function App() {
 
               {nativeApk ? (
                 <div>
+                  <label>اپنا جی میل ایڈریس لکھیں</label>
+                  <input
+                    type="email"
+                    dir="ltr"
+                    placeholder="name@gmail.com"
+                    value={driveGmailInput}
+                    onChange={(e) => setDriveGmailInput(e.target.value)}
+                    style={{ textAlign: 'left', marginBottom: 10 }}
+                  />
                   {lastDriveBackupAt && (
                     <div className="k" style={{ marginBottom: 10 }}>
                       آخری بیک اپ: {new Date(lastDriveBackupAt).toLocaleString()}
@@ -2671,7 +2808,9 @@ export default function App() {
                   )}
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     <button disabled={driveBusy} onClick={() => void handleNativeDriveBackupSave()}>
-                      {driveBusy ? 'تیار ہو رہا ہے...' : 'گوگل ڈرائیو / فون پر بیک اپ محفوظ کریں'}
+                      {driveBusy
+                        ? 'گوگل ڈرائیو کھل رہی ہے...'
+                        : 'گوگل ڈرائیو میں بیک اپ محفوظ کریں'}
                     </button>
                     <button
                       type="button"
@@ -2692,52 +2831,69 @@ export default function App() {
                       }}
                     />
                   </div>
+                  <div className="k" style={{ marginTop: 10, lineHeight: 1.65 }}>
+                    بٹن دبانے پر سیدھا Google Drive کی Save اسکرین کھلے گی۔ ہر تبدیلی پر خودکار
+                    آن لائن بیک اپ کے لیے اوپر <b>ملٹی ڈیوائس کلاؤڈ سنک</b> آن رکھیں۔
+                  </div>
                 </div>
               ) : driveNeedsAuth || !driveToken ? (
-                <button
-                  type="button"
-                  className="gsi-material-button"
-                  disabled={driveBusy}
-                  onClick={handleGoogleDriveLogin}
-                >
-                  <div className="gsi-material-button-content-wrapper">
-                    <div className="gsi-material-button-icon">
-                      <svg
-                        version="1.1"
-                        xmlns="http://www.w3.org/2000/svg"
-                        viewBox="0 0 48 48"
-                        style={{ display: 'block' }}
-                      >
-                        <path
-                          fill="#EA4335"
-                          d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                        />
-                        <path
-                          fill="#4285F4"
-                          d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                        />
-                        <path
-                          fill="#FBBC05"
-                          d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                        />
-                        <path
-                          fill="#34A853"
-                          d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                        />
-                        <path fill="none" d="M0 0h48v48H0z" />
-                      </svg>
+                <div>
+                  <label>اپنا جی میل ایڈریس لکھیں (خودکار بیک اپ کے لیے)</label>
+                  <input
+                    type="email"
+                    dir="ltr"
+                    placeholder="name@gmail.com"
+                    value={driveGmailInput}
+                    onChange={(e) => setDriveGmailInput(e.target.value)}
+                    style={{ textAlign: 'left', marginBottom: 10 }}
+                  />
+                  <button
+                    type="button"
+                    className="gsi-material-button"
+                    disabled={driveBusy}
+                    onClick={handleGoogleDriveLogin}
+                  >
+                    <div className="gsi-material-button-content-wrapper">
+                      <div className="gsi-material-button-icon">
+                        <svg
+                          version="1.1"
+                          xmlns="http://www.w3.org/2000/svg"
+                          viewBox="0 0 48 48"
+                          style={{ display: 'block' }}
+                        >
+                          <path
+                            fill="#EA4335"
+                            d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                          />
+                          <path
+                            fill="#4285F4"
+                            d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                          />
+                          <path
+                            fill="#FBBC05"
+                            d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                          />
+                          <path
+                            fill="#34A853"
+                            d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                          />
+                          <path fill="none" d="M0 0h48v48H0z" />
+                        </svg>
+                      </div>
+                      <span className="gsi-material-button-contents">
+                        {driveBusy
+                          ? 'جی میل جڑ رہا ہے اور بیک اپ محفوظ ہو رہا ہے...'
+                          : 'جی میل جوڑیں اور خودکار ڈرائیو بیک اپ چلائیں'}
+                      </span>
                     </div>
-                    <span className="gsi-material-button-contents">
-                      {driveBusy ? 'جڑ رہا ہے...' : 'گوگل سے سائن ان کریں'}
-                    </span>
-                  </div>
-                </button>
+                  </button>
+                </div>
               ) : (
                 <div>
                   <div className="row" style={{ marginBottom: 10 }}>
                     <div>
                       <div className="k">منسلک جی میل</div>
-                      <b>{driveUser?.email || 'گوگل اکاؤنٹ'}</b>
+                      <b>{driveUser?.email || driveGmailInput || 'گوگل اکاؤنٹ'}</b>
                       {driveBackupInfo?.modifiedTime && (
                         <div className="k">
                           آخری ڈرائیو بیک اپ:{' '}
@@ -2751,6 +2907,7 @@ export default function App() {
                       onClick={async () => {
                         await signOutGoogleDrive();
                         setDriveBackupInfo(null);
+                        setDriveAutoConfirmedFileId(null);
                         setSyncWorkspace(null);
                         setSyncRole(null);
                         setSyncMembers([]);
@@ -2760,6 +2917,38 @@ export default function App() {
                       سائن آؤٹ
                     </button>
                   </div>
+
+                  <div
+                    className="row"
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: 10,
+                      border: '1px solid var(--bd)',
+                      marginBottom: 10,
+                    }}
+                  >
+                    <div>
+                      <b style={{ fontSize: 13 }}>خودکار ڈرائیو بیک اپ</b>
+                      <div className="k">
+                        {driveAutoConfirmedFileId
+                          ? 'ہر نئے گاہک یا قسط پر خودکار محفوظ ہوتا رہے گا ✓'
+                          : 'ابھی محفوظ کریں دبائیں تاکہ آٹو بیک اپ چالو ہو'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className={driveAutoBackup ? '' : 's'}
+                      style={{ minHeight: 32, padding: '4px 12px', fontSize: 12 }}
+                      onClick={() => {
+                        const next = !driveAutoBackup;
+                        setDriveAutoBackup(next);
+                        showToast(next ? 'خودکار ڈرائیو بیک اپ آن ہو گیا' : 'خودکار ڈرائیو بیک اپ بند ہو گیا');
+                      }}
+                    >
+                      {driveAutoBackup ? 'آن ✓' : 'بند'}
+                    </button>
+                  </div>
+
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                     <button disabled={driveBusy} onClick={handleSaveToGoogleDrive}>
                       {driveBusy ? 'محفوظ ہو رہا ہے...' : 'گوگل ڈرائیو پر محفوظ کریں'}
