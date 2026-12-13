@@ -25,9 +25,13 @@ export async function authorizeNativeDrive(loginHint?: string) {
   return QistNative.authorizeDrive({ loginHint });
 }
 
-export async function getNativeDriveAccessToken(): Promise<string> {
+export async function getNativeDriveSession(): Promise<{ email: string; accessToken: string }> {
   if (!isNativeApp()) throw new Error('یہ سہولت صرف Android ایپ میں دستیاب ہے');
-  const result = await QistNative.getDriveAccessToken();
+  return QistNative.getDriveAccessToken();
+}
+
+export async function getNativeDriveAccessToken(): Promise<string> {
+  const result = await getNativeDriveSession();
   return result.accessToken;
 }
 
