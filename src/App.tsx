@@ -2095,13 +2095,17 @@ export default function App() {
 
     setDriveBusy(true);
     try {
-      const result = nativeApk
-        ? await authorizeNativeDrive(typedGmail || undefined)
-        : await signInWithGoogleForDrive(typedGmail || undefined);
-      const user = nativeApk
-        ? { uid: result.email, email: result.email }
-        : result.user;
-      const accessToken = result.accessToken;
+      let user: Pick<User, 'uid' | 'email'>;
+      let accessToken: string;
+      if (nativeApk) {
+        const nativeResult = await authorizeNativeDrive(typedGmail || undefined);
+        user = { uid: nativeResult.email, email: nativeResult.email };
+        accessToken = nativeResult.accessToken;
+      } else {
+        const webResult = await signInWithGoogleForDrive(typedGmail || undefined);
+        user = webResult.user;
+        accessToken = webResult.accessToken;
+      }
       setDriveUser(user);
       setDriveToken(accessToken);
       setDriveNeedsAuth(false);
