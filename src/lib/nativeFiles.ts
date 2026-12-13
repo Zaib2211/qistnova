@@ -1,6 +1,17 @@
-import { Capacitor } from '@capacitor/core';
-import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
-import { Share } from '@capacitor/share';
+import { Capacitor, registerPlugin } from '@capacitor/core';
+
+interface QistNativePlugin {
+  saveAndShare(options: {
+    fileName: string;
+    data: string;
+    isBase64: boolean;
+    mimeType: string;
+    dialogTitle: string;
+    shareText?: string;
+  }): Promise<{ ok: boolean }>;
+}
+
+const QistNative = registerPlugin<QistNativePlugin>('QistNative');
 
 export function isNativeApp(): boolean {
   try {
@@ -18,26 +29,15 @@ export async function saveAndShareTextFile(
   shareText?: string
 ): Promise<boolean> {
   if (isNativeApp()) {
-    try {
-      const saved = await Filesystem.writeFile({
-        path: fileName,
-        data: content,
-        directory: Directory.Cache,
-        encoding: Encoding.UTF8,
-        recursive: true,
-      });
-      await Share.share({
-        title: dialogTitle,
-        text: shareText || fileName,
-        url: saved.uri,
-        dialogTitle,
-      });
-      return true;
-    } catch (err) {
-      if (err instanceof Error && err.message.toLowerCase().includes('cancel')) {
-        return false;
-      }
-    }
+    await QistNative.saveAndShare({
+      fileName,
+      data: content,
+      isBase64: false,
+      mimeType,
+      dialogTitle,
+      shareText: shareText || fileName,
+    });
+    return true;
   }
 
   const blob = new Blob([content], { type: mimeType });
@@ -58,17 +58,16 @@ export async function saveAndShareBase64File(
 ): Promise<boolean> {
   if (isNativeApp()) {
     const cleanBase64 = base64Data.includes(',') ? base64Data.split(',')[1] : base64Data;
-    const saved = await Filesystem.writeFile({
-      path: fileName,
+    const mimeType = fileName.toLowerCase().endsWith('.pdf')
+      ? 'application/pdf'
+      : 'application/octet-stream';
+    await QistNative.saveAndShare({
+      fileName,
       data: cleanBase64,
-      directory: Directory.Cache,
-      recursive: true,
-    });
-    await Share.share({
-      title: dialogTitle,
-      text: shareText || fileName,
-      url: saved.uri,
+      isBase64: true,
+      mimeType,
       dialogTitle,
+      shareText: shareText || fileName,
     });
     return true;
   }

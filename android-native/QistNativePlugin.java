@@ -1,0 +1,87 @@
+package com.qistnova.app;
+
+import android.content.ClipData;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
+import android.util.Base64;
+import androidx.core.content.FileProvider;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+
+@CapacitorPlugin(name = "QistNative")
+public class QistNativePlugin extends Plugin {
+
+    @PluginMethod
+    public void saveAndShare(PluginCall call) {
+        String rawName = call.getString("fileName", "qistnova-file");
+        String data = call.getString("data", "");
+        boolean isBase64 = Boolean.TRUE.equals(call.getBoolean("isBase64", false));
+        String mimeType = call.getString("mimeType", "*/*");
+        String dialogTitle = call.getString("dialogTitle", "Share");
+        String shareText = call.getString("shareText", "");
+
+        String safeName = rawName.replaceAll("[^a-zA-Z0-9._-]", "_");
+        if (safeName.isEmpty()) {
+            safeName = "qistnova-file";
+        }
+
+        try {
+            File outDir = new File(getContext().getCacheDir(), "exports");
+            if (!outDir.exists() && !outDir.mkdirs()) {
+                call.reject("Could not create cache directory");
+                return;
+            }
+            File outFile = new File(outDir, safeName);
+            byte[] bytes = isBase64
+                ? Base64.decode(data, Base64.DEFAULT)
+                : data.getBytes(StandardCharsets.UTF_8);
+
+            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                fos.write(bytes);
+                fos.flush();
+            }
+
+            Uri fileUri = FileProvider.getUriForFile(
+                getContext(),
+                getContext().getPackageName() + ".fileprovider",
+                outFile
+            );
+
+            Intent intent = new Intent(Intent.ACTION_SEND);
+            intent.setType(mimeType);
+            intent.putExtra(Intent.EXTRA_STREAM, fileUri);
+            if (shareText != null && !shareText.isEmpty()) {
+                intent.putExtra(Intent.EXTRA_TEXT, shareText);
+            }
+            if (dialogTitle != null && !dialogTitle.isEmpty()) {
+                intent.putExtra(Intent.EXTRA_SUBJECT, dialogTitle);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                intent.setClipData(ClipData.newRawUri("", fileUri));
+            }
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+            Intent chooser = Intent.createChooser(intent, dialogTitle);
+            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if (getActivity() != null) {
+                getActivity().startActivity(chooser);
+            } else {
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(chooser);
+            }
+
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        } catch (Exception ex) {
+            call.reject("Share failed: " + ex.getLocalizedMessage(), ex);
+        }
+    }
+}

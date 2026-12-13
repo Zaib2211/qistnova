@@ -55,12 +55,15 @@ jobs:
           cp public/pwa-maskable-512x512.png assets/icon-foreground.png
           npx capacitor-assets generate --android --iconBackgroundColor '#064e3b' || true
           npx cap sync android
+          mkdir -p android/app/src/main/java/com/qistnova/app
+          cp android-native/QistNativePlugin.java android/app/src/main/java/com/qistnova/app/QistNativePlugin.java
+          cp android-native/MainActivity.java android/app/src/main/java/com/qistnova/app/MainActivity.java
 
       - name: Build Android APK
         run: |
           chmod +x android/gradlew
           cd android
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon --stacktrace
           cp app/build/outputs/apk/debug/app-debug.apk ../QistNova.apk
 
       - name: Upload APK Artifact
