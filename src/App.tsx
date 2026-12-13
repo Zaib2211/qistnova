@@ -400,6 +400,7 @@ export default function App() {
         if (!active) return;
         setDriveBackupInfo(existing);
         if (existing) {
+          lastAutoSavedSnapshotRef.current = JSON.stringify(customers);
           setDriveAutoConfirmedFileId(existing.id);
           if (existing.modifiedTime) recordDriveBackupTime(existing.modifiedTime);
         }
