@@ -34,6 +34,7 @@ import {
 import {
   authorizeNativeDrive,
   getNativeDriveAccessToken,
+  getNativeDriveSession,
   isNativeApp,
   saveAndShareBase64File,
   saveAndShareTextFile,
@@ -383,6 +384,34 @@ export default function App() {
       // Ignore
     }
   }, [driveAutoBackup]);
+
+  useEffect(() => {
+    if (!nativeApk) return;
+    let active = true;
+    void (async () => {
+      try {
+        const session = await getNativeDriveSession();
+        if (!active) return;
+        setDriveUser({ uid: session.email, email: session.email });
+        setDriveGmailInput(session.email);
+        setDriveToken(session.accessToken);
+        setDriveNeedsAuth(false);
+        const existing = await findDriveBackupFile(session.accessToken);
+        if (!active) return;
+        setDriveBackupInfo(existing);
+        if (existing) {
+          setDriveAutoConfirmedFileId(existing.id);
+          if (existing.modifiedTime) recordDriveBackupTime(existing.modifiedTime);
+        }
+      } catch {
+        if (active) {
+          setDriveUser(null);
+          setDriveNeedsAuth(true);
+        }
+      }
+    })();
+    return () => { active = false; };
+  }, [nativeApk]);
 
   useEffect(() => {
     if (nativeApk) return;
