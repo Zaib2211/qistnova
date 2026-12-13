@@ -66,6 +66,7 @@ jobs:
 
       - name: Publish Android debug signing fingerprint
         run: |
+          chmod +x android/gradlew
           cd android
           ./gradlew signingReport --no-daemon | tee /tmp/qistnova-signing.txt
           awk '/Variant: debug/{show=1} show && /SHA1:/{print "- Android debug SHA-1: " $2; exit}' /tmp/qistnova-signing.txt >> "$GITHUB_STEP_SUMMARY"
