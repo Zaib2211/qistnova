@@ -58,6 +58,7 @@ jobs:
           mkdir -p android/app/src/main/java/com/qistnova/app
           cp android-native/QistNativePlugin.java android/app/src/main/java/com/qistnova/app/QistNativePlugin.java
           cp android-native/MainActivity.java android/app/src/main/java/com/qistnova/app/MainActivity.java
+          sed -i "/dependencies {/a\\    implementation 'com.google.android.gms:play-services-auth:21.4.0'" android/app/build.gradle
 
       - name: Build Android APK
         run: |
