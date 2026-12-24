@@ -64,12 +64,6 @@ jobs:
           cp android-native/MainActivity.java android/app/src/main/java/com/qistnova/app/MainActivity.java
           sed -i "/dependencies {/a\\    implementation 'com.google.android.gms:play-services-auth:21.4.0'" android/app/build.gradle
 
-      - name: Publish Android debug signing fingerprint
-        run: |
-          chmod +x android/gradlew
-          cd android
-          ./gradlew signingReport --no-daemon | tee /tmp/qistnova-signing.txt
-          awk '/Variant: debug/{show=1} show && /SHA1:/{print "- Android debug SHA-1: " $2; exit}' /tmp/qistnova-signing.txt >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build Android APK
         run: |
@@ -77,6 +71,20 @@ jobs:
           cd android
           ./gradlew assembleDebug --no-daemon --stacktrace
           cp app/build/outputs/apk/debug/app-debug.apk ../QistNova.apk
+                - name: Build Android APK
+        run: |
+          chmod +x android/gradlew
+          cd android
+          ./gradlew assembleDebug --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk ../QistNova.apk
+
+      - name: Print QistNova.apk SHA-1 fingerprint
+        run: |
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          echo "### QistNova APK Signing Fingerprint" >> "$GITHUB_STEP_SUMMARY"
+          "$APKSIGNER" verify --print-certs QistNova.apk | tee /tmp/apk-cert.txt
+          grep -E "SHA-1 digest|SHA-256 digest" /tmp/apk-cert.txt >> "$GITHUB_STEP_SUMMARY"
+
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
