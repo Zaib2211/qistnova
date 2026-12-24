@@ -22,11 +22,19 @@ import com.google.android.gms.auth.api.signin.GoogleSignInAccount;
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions;
 import com.google.android.gms.common.api.ApiException;
 import com.google.android.gms.common.api.Scope;
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 @CapacitorPlugin(name = "QistNative")
 public class QistNativePlugin extends Plugin {
@@ -99,69 +107,28 @@ public class QistNativePlugin extends Plugin {
     }
 
     @PluginMethod
-    public void saveAndShare(PluginCall call) {
-        String rawName = call.getString("fileName", "qistnova-file");
-        String data = call.getString("data", "");
-        boolean isBase64 = Boolean.TRUE.equals(call.getBoolean("isBase64", false));
-        boolean preferDrive = Boolean.TRUE.equals(call.getBoolean("preferDrive", false));
-        String mimeType = call.getString("mimeType", "*/*");
-        String dialogTitle = call.getString("dialogTitle", "Share");
-        String shareText = call.getString("shareText", "");
-
-        String safeName = rawName.replaceAll("[^a-zA-Z0-9._-]", "_");
-        if (safeName.isEmpty()) safeName = "qistnova-file";
-
-        try {
-            File outDir = new File(getContext().getCacheDir(), "exports");
-            if (!outDir.exists() && !outDir.mkdirs()) {
-                call.reject("Could not create cache directory");
-                return;
-            }
-            File outFile = new File(outDir, safeName);
-            byte[] bytes = isBase64 ? Base64.decode(data, Base64.DEFAULT) : data.getBytes(StandardCharsets.UTF_8);
-            try (FileOutputStream fos = new FileOutputStream(outFile)) {
-                fos.write(bytes);
-                fos.flush();
-            }
-            Uri fileUri = FileProvider.getUriForFile(
-                getContext(), getContext().getPackageName() + ".fileprovider", outFile
-            );
-            Intent intent = new Intent(Intent.ACTION_SEND);
-            intent.setType(mimeType);
-            intent.putExtra(Intent.EXTRA_STREAM, fileUri);
-            if (shareText != null && !shareText.isEmpty()) intent.putExtra(Intent.EXTRA_TEXT, shareText);
-            if (dialogTitle != null && !dialogTitle.isEmpty()) intent.putExtra(Intent.EXTRA_SUBJECT, dialogTitle);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) intent.setClipData(ClipData.newRawUri("", fileUri));
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-
-            boolean launchedDrive = false;
-            if (preferDrive) {
-                try {
-                    Intent driveIntent = new Intent(intent);
-                    driveIntent.setPackage("com.google.android.apps.docs");
-                    if (getActivity() != null) getActivity().startActivity(driveIntent);
-                    else {
-                        driveIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        getContext().startActivity(driveIntent);
-                    }
-                    launchedDrive = true;
-                } catch (ActivityNotFoundException | SecurityException ignored) { }
-            }
-            if (!launchedDrive) {
-                Intent chooser = Intent.createChooser(intent, dialogTitle);
-                chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                if (getActivity() != null) getActivity().startActivity(chooser);
-                else {
-                    chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    getContext().startActivity(chooser);
-                }
-            }
-            JSObject ret = new JSObject();
-            ret.put("ok", true);
-            ret.put("launchedDrive", launchedDrive);
-            call.resolve(ret);
-        } catch (Exception ex) {
-            call.reject("Share failed: " + ex.getLocalizedMessage(), ex);
+    public void downloadDriveBackup(PluginCall call) {
+        String accessToken = call.getString("accessToken", "").trim();
+        String fileName = call.getString("fileName", "Qist-Manager-Backup.json").trim();
+        if (accessToken.isEmpty()) {
+            call.reject("Missing Google Drive access token");
+            return;
         }
-    }
-}
+        authExecutor.execute(() -> {
+            try {
+                String q = URLEncoder.encode(
+                    "name = '" + fileName.replace("'", "\\'") + "' and trashed = false",
+                    "UTF-8"
+                );
+                String listUrl = "https://www.googleapis.com/drive/v3/files?q=" + q
+                    + "&spaces=drive&fields=files(id,name,modifiedTime)&orderBy=modifiedTime%20desc&pageSize=1";
+
+                HttpURLConnection conn = (HttpURLConnection) new URL(listUrl).openConnection();
+                conn.setRequestMethod("GET");
+                conn.setRequestProperty("Authorization", "Bearer " + accessToken);
+
+                String listBody = readStream(conn);
+                JSONObject listJson = new JSONObject(listBody);
+                JSONArray files = listJson.optJSONArray("files");
+                if (files == null || files.length() == 0) {
+                    call.reject("Drive mein
