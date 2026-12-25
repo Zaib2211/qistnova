@@ -7,8 +7,8 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.util.Base64;
-import androidx.core.content.FileProvider;
 import androidx.activity.result.ActivityResult;
+import androidx.core.content.FileProvider;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -23,10 +23,13 @@ import com.google.android.gms.auth.api.signin.GoogleSignInOptions;
 import com.google.android.gms.common.api.ApiException;
 import com.google.android.gms.common.api.Scope;
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
@@ -115,6 +118,8 @@ public class QistNativePlugin extends Plugin {
             return;
         }
         authExecutor.execute(() -> {
+            HttpURLConnection conn = null;
+            HttpURLConnection dlConn = null;
             try {
                 String q = URLEncoder.encode(
                     "name = '" + fileName.replace("'", "\\'") + "' and trashed = false",
@@ -123,7 +128,7 @@ public class QistNativePlugin extends Plugin {
                 String listUrl = "https://www.googleapis.com/drive/v3/files?q=" + q
                     + "&spaces=drive&fields=files(id,name,modifiedTime)&orderBy=modifiedTime%20desc&pageSize=1";
 
-                HttpURLConnection conn = (HttpURLConnection) new URL(listUrl).openConnection();
+                conn = (HttpURLConnection) new URL(listUrl).openConnection();
                 conn.setRequestMethod("GET");
                 conn.setRequestProperty("Authorization", "Bearer " + accessToken);
 
@@ -131,4 +136,65 @@ public class QistNativePlugin extends Plugin {
                 JSONObject listJson = new JSONObject(listBody);
                 JSONArray files = listJson.optJSONArray("files");
                 if (files == null || files.length() == 0) {
-                    call.reject("Drive mein
+                    call.reject("Drive mein backup file nahi mili: " + fileName);
+                    return;
+                }
+
+                JSONObject fileObj = files.getJSONObject(0);
+                String fileId = fileObj.getString("id");
+                String downloadUrl = "https://www.googleapis.com/drive/v3/files/" + fileId + "?alt=media";
+
+                dlConn = (HttpURLConnection) new URL(downloadUrl).openConnection();
+                dlConn.setRequestMethod("GET");
+                dlConn.setRequestProperty("Authorization", "Bearer " + accessToken);
+
+                String content = readStream(dlConn);
+                JSObject response = new JSObject();
+                response.put("id", fileId);
+                response.put("name", fileObj.optString("name", fileName));
+                response.put("modifiedTime", fileObj.optString("modifiedTime", ""));
+                response.put("content", content);
+                call.resolve(response);
+            } catch (Exception ex) {
+                call.reject("Drive backup download nahi ho saka: " + ex.getLocalizedMessage(), ex);
+            } finally {
+                if (conn != null) conn.disconnect();
+                if (dlConn != null) dlConn.disconnect();
+            }
+        });
+    }
+
+    @PluginMethod
+    public void uploadDriveBackup(PluginCall call) {
+        String accessToken = call.getString("accessToken", "").trim();
+        String fileName = call.getString("fileName", "Qist-Manager-Backup.json").trim();
+        String content = call.getString("content", "");
+        if (accessToken.isEmpty()) {
+            call.reject("Missing Google Drive access token");
+            return;
+        }
+        authExecutor.execute(() -> {
+            HttpURLConnection conn = null;
+            HttpURLConnection upConn = null;
+            try {
+                String q = URLEncoder.encode(
+                    "name = '" + fileName.replace("'", "\\'") + "' and trashed = false",
+                    "UTF-8"
+                );
+                String listUrl = "https://www.googleapis.com/drive/v3/files?q=" + q
+                    + "&spaces=drive&fields=files(id,name)&pageSize=1";
+
+                conn = (HttpURLConnection) new URL(listUrl).openConnection();
+                conn.setRequestMethod("GET");
+                conn.setRequestProperty("Authorization", "Bearer " + accessToken);
+
+                JSONObject listJson = new JSONObject(readStream(conn));
+                JSONArray files = listJson.optJSONArray("files");
+
+                String existingId = null;
+                if (files != null && files.length() > 0) {
+                    existingId = files.getJSONObject(0).optString("id", null);
+                }
+
+                String boundary = "QistNovaBoundary" + System.currentTimeMillis();
+                String uploadUrl = existing
