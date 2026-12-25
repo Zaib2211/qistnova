@@ -197,4 +197,111 @@ public class QistNativePlugin extends Plugin {
                 }
 
                 String boundary = "QistNovaBoundary" + System.currentTimeMillis();
-                String uploadUrl = existing
+                String uploadUrl = existingId != null
+                    ? "https://www.googleapis.com/upload/drive/v3/files/" + existingId + "?uploadType=multipart"
+                    : "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart";
+
+                JSONObject metadata = new JSONObject();
+                metadata.put("name", fileName);
+                metadata.put("mimeType", "application/json");
+
+                String bodyStart = "--" + boundary + "\r\n"
+                    + "Content-Type: application/json; charset=UTF-8\r\n\r\n"
+                    + metadata.toString() + "\r\n"
+                    + "--" + boundary + "\r\n"
+                    + "Content-Type: application/json; charset=UTF-8\r\n\r\n";
+                String bodyEnd = "\r\n--" + boundary + "--\r\n";
+
+                byte[] startBytes = bodyStart.getBytes(StandardCharsets.UTF_8);
+                byte[] contentBytes = content.getBytes(StandardCharsets.UTF_8);
+                byte[] endBytes = bodyEnd.getBytes(StandardCharsets.UTF_8);
+
+                upConn = (HttpURLConnection) new URL(uploadUrl).openConnection();
+                upConn.setRequestMethod(existingId != null ? "PATCH" : "POST");
+                upConn.setDoOutput(true);
+                upConn.setRequestProperty("Authorization", "Bearer " + accessToken);
+                upConn.setRequestProperty("Content-Type", "multipart/related; boundary=" + boundary);
+                upConn.setFixedLengthStreamingMode(startBytes.length + contentBytes.length + endBytes.length);
+
+                try (OutputStream out = upConn.getOutputStream()) {
+                    out.write(startBytes);
+                    out.write(contentBytes);
+                    out.write(endBytes);
+                }
+
+                JSONObject resultJson = new JSONObject(readStream(upConn));
+                JSObject response = new JSObject();
+                response.put("id", resultJson.optString("id", existingId == null ? "" : existingId));
+                response.put("name", resultJson.optString("name", fileName));
+                call.resolve(response);
+            } catch (Exception ex) {
+                call.reject("Drive backup upload nahi ho saka: " + ex.getLocalizedMessage(), ex);
+            } finally {
+                if (conn != null) conn.disconnect();
+                if (upConn != null) upConn.disconnect();
+            }
+        });
+    }
+
+    @PluginMethod
+    public void shareBase64File(PluginCall call) {
+        String base64Data = call.getString("base64", "");
+        String fileName = call.getString("fileName", "export.pdf");
+        String mimeType = call.getString("mimeType", "application/pdf");
+        if (base64Data == null || base64Data.isEmpty()) {
+            call.reject("File data missing");
+            return;
+        }
+        try {
+            byte[] bytes = Base64.decode(base64Data, Base64.DEFAULT);
+            File exportsDir = new File(getContext().getCacheDir(), "exports");
+            if (!exportsDir.exists() && !exportsDir.mkdirs()) {
+                call.reject("Export directory ban nahi saki");
+                return;
+            }
+            File outFile = new File(exportsDir, fileName);
+            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                fos.write(bytes);
+            }
+            Uri uri = FileProvider.getUriForFile(
+                getContext(),
+                getContext().getPackageName() + ".fileprovider",
+                outFile
+            );
+            Intent intent = new Intent(Intent.ACTION_SEND);
+            intent.setType(mimeType);
+            intent.putExtra(Intent.EXTRA_STREAM, uri);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
+                intent.setClipData(ClipData.newRawUri(fileName, uri));
+            }
+            getActivity().startActivity(Intent.createChooser(intent, "Share file"));
+            call.resolve();
+        } catch (ActivityNotFoundException ex) {
+            call.reject("Koi app file share karne ke liye nahi mili", ex);
+        } catch (Exception ex) {
+            call.reject("File share nahi ho saki: " + ex.getLocalizedMessage(), ex);
+        }
+    }
+
+    private String readStream(HttpURLConnection conn) throws IOException {
+        int code = conn.getResponseCode();
+        InputStream stream = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
+        if (stream == null) {
+            throw new IOException("HTTP " + code);
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (InputStream in = stream; BufferedReader ignored = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+            byte[] buffer = new byte[4096];
+            int n;
+            while ((n = in.read(buffer)) != -1) {
+                out.write(buffer, 0, n);
+            }
+        }
+        String body = out.toString(StandardCharsets.UTF_8.name());
+        if (code < 200 || code >= 300) {
+            throw new IOException("HTTP " + code + ": " + body);
+        }
+        return body;
+    }
+}
