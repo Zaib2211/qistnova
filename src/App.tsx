@@ -298,6 +298,8 @@ export default function App() {
   });
   const [driveAutoConfirmedFileId, setDriveAutoConfirmedFileId] = useState<string | null>(null);
   const lastAutoSavedSnapshotRef = useRef<string>('');
+  const uploadQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const [driveRetryTick, setDriveRetryTick] = useState(0);
   const [driveConfirm, setDriveConfirm] = useState<{
     title: string;
     message: string;
@@ -385,6 +387,19 @@ export default function App() {
     }
   }, [driveAutoBackup]);
 
+  // Retry a pending backup when internet returns or the app is reopened
+  useEffect(() => {
+    const retry = () => {
+      if (document.visibilityState === 'visible') setDriveRetryTick((n) => n + 1);
+    };
+    window.addEventListener('online', retry);
+    document.addEventListener('visibilitychange', retry);
+    return () => {
+      window.removeEventListener('online', retry);
+      document.removeEventListener('visibilitychange', retry);
+    };
+  }, []);
+
   useEffect(() => {
     if (!nativeApk) return;
     let active = true;
@@ -399,8 +414,10 @@ export default function App() {
         const existing = await findDriveBackupFile(session.accessToken);
         if (!active) return;
         setDriveBackupInfo(existing);
-        if (existing) {
-          lastAutoSavedSnapshotRef.current = JSON.stringify(customers);
+        const synced = readSyncedHash();
+        // Auto backup only if this phone has already uploaded once
+        if (existing && synced) {
+          lastAutoSavedSnapshotRef.current = synced;
           setDriveAutoConfirmedFileId(existing.id);
           if (existing.modifiedTime) recordDriveBackupTime(existing.modifiedTime);
         }
@@ -412,7 +429,7 @@ export default function App() {
       }
     })();
     return () => { active = false; };
-  }, [nativeApk]);
+  }, [nativeApk, driveRetryTick]);
 
   useEffect(() => {
     if (nativeApk) return;
@@ -448,8 +465,9 @@ export default function App() {
     if (!driveAutoBackup || (!nativeApk && !driveToken) || !driveAutoConfirmedFileId) {
       return;
     }
-    const snapshot = JSON.stringify(customers);
-    if (snapshot === lastAutoSavedSnapshotRef.current) {
+    const snapshot = hashSnapshot(JSON.stringify(customers));
+    // Never replace a backup with an empty list automatically
+    if (customers.length === 0 || snapshot === lastAutoSavedSnapshotRef.current) {
       return;
     }
 
@@ -468,8 +486,13 @@ export default function App() {
         2
       );
       try {
-        const updated = await saveBackupToDrive(token, payload, driveAutoConfirmedFileId);
-        lastAutoSavedSnapshotRef.current = snapshot;
+        // One upload at a time, so older data never lands after newer data
+        const job = uploadQueueRef.current
+          .catch(() => undefined)
+          .then(() => saveBackupToDrive(token as string, payload, driveAutoConfirmedFileId));
+        uploadQueueRef.current = job;
+        const updated = await job;
+        markSynced(snapshot);
         setDriveBackupInfo(updated);
         recordDriveBackupTime(updated.modifiedTime || new Date().toISOString());
       } catch (err) {
@@ -478,11 +501,12 @@ export default function App() {
           setDriveNeedsAuth(true);
           setDriveAutoConfirmedFileId(null);
         }
+        showToast('خودکار بیک اپ ناکام رہا، دوبارہ محفوظ کریں');
       }
-    }, 2500);
+    }, 500);
 
     return () => window.clearTimeout(timer);
-  }, [customers, nativeApk, driveAutoBackup, driveToken, driveAutoConfirmedFileId]);
+  }, [customers, nativeApk, driveAutoBackup, driveToken, driveAutoConfirmedFileId, driveRetryTick]);
 
   useEffect(() => {
     try {
@@ -529,6 +553,29 @@ export default function App() {
     });
     return () => unsub();
   }, [authReady, syncUser?.uid, syncWorkspace?.phoneKey]);
+
+  function hashSnapshot(text: string): string {
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+    return `${text.length}-${h >>> 0}`;
+  }
+
+  function readSyncedHash(): string {
+    try {
+      return localStorage.getItem('qist_drive_synced_hash') || '';
+    } catch {
+      return '';
+    }
+  }
+
+  function markSynced(hash: string) {
+    lastAutoSavedSnapshotRef.current = hash;
+    try {
+      localStorage.setItem('qist_drive_synced_hash', hash);
+    } catch {
+      // Ignore
+    }
+  }
 
   function recordDriveBackupTime(iso: string) {
     setLastDriveBackupAt(iso);
@@ -2123,6 +2170,8 @@ export default function App() {
       return;
     }
 
+    localStorage.removeItem('qist_drive_synced_hash');
+    setDriveAutoConfirmedFileId(null);
     setDriveBusy(true);
     try {
       let user: Pick<User, 'uid' | 'email'>;
@@ -2149,7 +2198,7 @@ export default function App() {
 
       if (!existing) {
         const created = await saveBackupToDrive(accessToken, payload);
-        lastAutoSavedSnapshotRef.current = JSON.stringify(customers);
+        markSynced(hashSnapshot(JSON.stringify(customers)));
         setDriveBackupInfo(created);
         setDriveAutoConfirmedFileId(created.id);
         recordDriveBackupTime(created.modifiedTime || new Date().toISOString());
@@ -2172,11 +2221,13 @@ export default function App() {
           setDriveBusy(true);
           try {
             const updated = await saveBackupToDrive(accessToken, payload, existing.id);
-            lastAutoSavedSnapshotRef.current = JSON.stringify(customers);
+            markSynced(hashSnapshot(JSON.stringify(customers)));
             setDriveBackupInfo(updated);
             setDriveAutoConfirmedFileId(updated.id);
             recordDriveBackupTime(updated.modifiedTime || new Date().toISOString());
             showToast('گوگل ڈرائیو میں بیک اپ محفوظ ہو گیا اور آٹو بیک اپ آن ہے ✓');
+          } catch (err) {
+            showToast(err instanceof Error && err.message !== 'AUTH_EXPIRED' ? err.message : 'بیک اپ ناکام رہا، دوبارہ کوشش کریں');
           } finally {
             setDriveBusy(false);
           }
@@ -2223,11 +2274,13 @@ export default function App() {
             setDriveBusy(true);
             try {
               const updated = await saveBackupToDrive(token, payload, existing.id);
-              lastAutoSavedSnapshotRef.current = JSON.stringify(customers);
+              markSynced(hashSnapshot(JSON.stringify(customers)));
               setDriveBackupInfo(updated);
               setDriveAutoConfirmedFileId(updated.id);
               recordDriveBackupTime(updated.modifiedTime || new Date().toISOString());
               showToast('گوگل ڈرائیو بیک اپ اپڈیٹ ہو گیا');
+            } catch (err) {
+              showToast(err instanceof Error && err.message !== 'AUTH_EXPIRED' ? err.message : 'بیک اپ ناکام رہا، دوبارہ کوشش کریں');
             } finally {
               setDriveBusy(false);
             }
@@ -2237,7 +2290,7 @@ export default function App() {
       }
 
       const created = await saveBackupToDrive(token, payload);
-      lastAutoSavedSnapshotRef.current = JSON.stringify(customers);
+      markSynced(hashSnapshot(JSON.stringify(customers)));
       setDriveBackupInfo(created);
       setDriveAutoConfirmedFileId(created.id);
       recordDriveBackupTime(created.modifiedTime || new Date().toISOString());
