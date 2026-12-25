@@ -97,6 +97,11 @@ public class QistNativePlugin extends Plugin {
                 String token = GoogleAuthUtil.getToken(
                     getContext(), googleAccount, "oauth2:" + DRIVE_FILE_SCOPE
                 );
+                // Cached tokens can be expired: clear and request a fresh one
+                GoogleAuthUtil.clearToken(getContext(), token);
+                token = GoogleAuthUtil.getToken(
+                    getContext(), googleAccount, "oauth2:" + DRIVE_FILE_SCOPE
+                );
                 JSObject response = new JSObject();
                 response.put("email", account.getEmail() == null ? "" : account.getEmail());
                 response.put("accessToken", token);
